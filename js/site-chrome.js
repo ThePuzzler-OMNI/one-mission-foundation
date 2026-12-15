@@ -105,7 +105,8 @@
   var CHROME_CSS =
     'header[data-site-chrome="ready"]{border-bottom:1px solid rgba(255,255,255,0.05);position:sticky;top:0;z-index:var(--z-header,40);background:rgba(10,15,20,0.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);}' +
     '.net-bar{max-width:var(--page-max,56rem);margin:0 auto;padding:0 var(--page-pad,1.25rem);height:var(--header-h,3.5rem);display:flex;align-items:center;justify-content:space-between;gap:0.75rem;}' +
-    '.net-brand{display:flex;align-items:center;gap:0.75rem;min-width:0;text-decoration:none;color:#f2ebe3;}' +
+    '.net-brand{display:flex;align-items:center;gap:0.75rem;min-width:0;overflow:hidden;text-decoration:none;color:#f2ebe3;}' +
+    '.net-brand > span:last-child{min-width:0;overflow:hidden;}' +
     '.net-mark{width:2rem;height:2rem;border-radius:9999px;border:1px solid rgba(217,74,56,0.4);display:inline-flex;align-items:center;justify-content:center;color:#d94a38;font-size:0.7rem;font-weight:600;letter-spacing:0.08em;flex-shrink:0;}' +
     '.net-title{font-weight:600;font-size:0.875rem;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
     '.net-sub{font-size:10px;color:rgba(154,143,136,0.85);text-transform:uppercase;letter-spacing:0.06em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
@@ -131,6 +132,9 @@
     '.net-nav-desktop{display:flex;}' +
     '.net-nav-toggle{display:inline-flex !important;}' +
     '.net-foot-row{flex-direction:row;align-items:center;justify-content:space-between;}' +
+    '.net-bar{height:auto;min-height:var(--header-h,3.5rem);flex-wrap:wrap;row-gap:0.15rem;padding-top:0.35rem;padding-bottom:0.35rem;}' +
+    '.net-brand{flex:1 1 100%;max-width:100%;}' +
+    '.net-actions{width:100%;justify-content:flex-end;}' +
     '}' +
     '.net-mirror-bar{display:none;}' +
     '.net-foot-door{margin-top:0.9rem;}' +
@@ -323,6 +327,8 @@
     }
     bindMobile();
     mountCompanionDoors();
+    ensureKingdomAuth();
+    signalChromeReady();
     var footers = document.querySelectorAll('footer');
     if (!footers.length) {
       var f = document.createElement('footer');
@@ -363,8 +369,55 @@
     },
   };
 
+  var KINGDOM_AUTH_EVENT = 'omf-chrome-ready';
+
+  function kingdomAuthSrc() {
+    var scripts = document.getElementsByTagName('script');
+    for (var i = scripts.length - 1; i >= 0; i--) {
+      var src = scripts[i].getAttribute('src') || '';
+      if (/site-chrome\.js(?:\?|#|$)/.test(src)) {
+        return src.replace(/site-chrome\.js(?=(\?|#|$))/, 'omni-kingdom-auth.js');
+      }
+    }
+    return 'js/omni-kingdom-auth.js';
+  }
+
+  function ensureKingdomAuth() {
+    function paint() {
+      if (window.omniKingdomAuth && typeof window.omniKingdomAuth.paint === 'function') {
+        window.omniKingdomAuth.paint();
+      }
+    }
+    var existing = document.querySelector('script[data-omni-kingdom-loader], script[src*="omni-kingdom-auth.js"]');
+    if (!existing) {
+      existing = document.createElement('script');
+      existing.setAttribute('data-omni-kingdom-loader', '');
+      existing.addEventListener('load', paint);
+      existing.addEventListener('error', function () {
+        console.warn('[foundation site-chrome] kingdom auth script failed to load');
+      });
+      existing.src = kingdomAuthSrc();
+      document.head.appendChild(existing);
+      return;
+    }
+    existing.addEventListener('load', paint);
+    paint();
+  }
+
+  function signalChromeReady() {
+    try {
+      document.dispatchEvent(new CustomEvent(KINGDOM_AUTH_EVENT));
+    } catch (e) {
+      /* paint still runs from the script load handler */
+    }
+  }
+
   function boot() {
-    if (document.documentElement.getAttribute('data-site-chrome') === 'skip') return;
+    if (document.documentElement.getAttribute('data-site-chrome') === 'skip') {
+      ensureKingdomAuth();
+      signalChromeReady();
+      return;
+    }
     fetch('site-registry.json', { credentials: 'same-origin' })
       .then(function (r) {
         if (!r.ok) throw new Error(String(r.status));
