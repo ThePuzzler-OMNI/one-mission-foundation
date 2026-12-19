@@ -358,6 +358,8 @@ test('verify posts the token without credentials and fails closed', async functi
   assert.equal(calls[0].url, auth.VERIFY_URL);
   assert.equal(calls[0].options.method, 'POST');
   assert.equal(calls[0].options.credentials, 'omit');
+  assert.equal(calls[0].options.headers['Content-Type'], 'text/plain');
+  assert.equal(calls[0].options.headers.Accept, 'application/json');
   assert.deepEqual(JSON.parse(calls[0].options.body), { token: 'token-value' });
 
   const denied = await auth.requestVerify(function () {
@@ -574,14 +576,31 @@ test('every page loads kingdom auth through site chrome or directly', function (
   assert.equal(script.includes('console.log'), false);
 });
 
-test('a Content-Security-Policy in vercel.json must allow the hub', function () {
+test('vercel.json sends a Content-Security-Policy that keeps the site and hub working', function () {
   const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
+  assert.equal(vercel.cleanUrls, true);
+  assert.equal(vercel.trailingSlash, false);
   const groups = vercel.headers || [];
+  const policies = [];
   groups.forEach(function (group) {
     (group.headers || []).forEach(function (header) {
       if (String(header.key || '').toLowerCase() !== 'content-security-policy') return;
-      assert.match(String(header.value), /https:\/\/onemissionnetworkandinstitute\.org/);
+      policies.push(String(header.value || ''));
     });
+  });
+  assert.equal(policies.length, 1);
+  const csp = policies[0];
+  [
+    "default-src 'self'",
+    'https://cdn.tailwindcss.com',
+    'https://fonts.googleapis.com',
+    'https://fonts.gstatic.com',
+    'https://onemissionnetworkandinstitute.org',
+    "connect-src 'self' https://onemissionnetworkandinstitute.org",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+  ].forEach(function (needle) {
+    assert.equal(csp.includes(needle), true, needle);
   });
   const html = fs.readdirSync(ROOT).filter(function (name) {
     return name.endsWith('.html');

@@ -148,7 +148,9 @@
         return fetcher(VERIFY_URL, {
           method: 'POST',
           headers: {
-            'Content-Type': 'application/json',
+            /* text/plain keeps this a CORS simple request. Azure Static Web Apps
+               strips CORS headers on OPTIONS preflights to the hub verify route. */
+            'Content-Type': 'text/plain',
             Accept: 'application/json',
           },
           credentials: 'omit',
