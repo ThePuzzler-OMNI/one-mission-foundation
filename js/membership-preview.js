@@ -350,6 +350,7 @@
       allowanceHint: 'Unavailable',
       creditsValue: DASH,
       usageValue: DASH,
+      usageHint: 'Last 7 days',
       panels: {},
     };
   }

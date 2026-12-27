@@ -516,3 +516,11 @@ test('live overlay usage is labeled as the last 7 days and credits are an estima
   assert.equal(src.includes("view.preview ? ' Preview'"), false);
   assert.equal(src.includes('<p class="omni-status-note">Preview</p>'), true);
 });
+
+test('unavailable usage after expiry is labeled Last 7 days', function () {
+  const view = preview.unavailableView('Refresh sign-in to load your membership status.');
+  assert.equal(view.usageHint, 'Last 7 days');
+  assert.equal(view.usageValue, '—');
+  const src = fs.readFileSync(path.join(ROOT, 'js/membership-preview.js'), 'utf8');
+  assert.equal(src.includes("usageHint: 'Last 7 days'"), true);
+});
