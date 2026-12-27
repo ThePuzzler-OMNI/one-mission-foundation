@@ -586,13 +586,21 @@
       '.omni-status-refresh a{color:#93c5fd;font-size:0.8rem;}' +
       '@media (min-width:768px){html[data-omni-status-bar="1"] .omni-status-desktop{display:block;position:relative;padding:0 1rem 0.4rem;}}' +
       '@media (max-width:767px){' +
-      'html[data-omni-status-bar="1"] body{padding-bottom:calc(5.6rem + env(safe-area-inset-bottom,0px));}' +
+      'html[data-omni-status-bar="1"] body{padding-bottom:calc(7.2rem + env(safe-area-inset-bottom,0px));}' +
       'html[data-omni-status-bar="1"] .omni-status-mobile{display:block;position:fixed;left:0;right:0;bottom:0;z-index:45;' +
       'padding:0.4rem 0.55rem calc(0.4rem + env(safe-area-inset-bottom,0px));background:rgba(10,15,20,0.94);}' +
-      '.omni-status-mobile .omni-status-bar{margin:0;border-radius:1rem;}' +
-      '.omni-status-mobile .omni-status-hint{display:none;}' +
-      '.omni-status-mobile .omni-status-item{flex-direction:column;align-items:center;text-align:center;gap:0.15rem;}' +
-      '.omni-status-panel.omni-status-sheet{position:fixed;left:0.75rem;right:0.75rem;bottom:calc(5.3rem + env(safe-area-inset-bottom,0px));width:auto;}' +
+      '.omni-status-mobile .omni-status-bar{margin:0;border-radius:1rem;gap:0.15rem;padding:0.4rem 0.3rem;}' +
+      '.omni-status-mobile .omni-status-hint{display:block;font-size:0.62rem;}' +
+      '.omni-status-mobile .omni-status-value{font-size:0.78rem;}' +
+      '.omni-status-mobile .omni-status-item{flex-direction:column;align-items:center;text-align:center;gap:0.12rem;padding:0.15rem 0.1rem;}' +
+      '.omni-status-mobile .omni-status-copy{width:100%;}' +
+      '.omni-status-mobile .omni-status-value,.omni-status-mobile .omni-status-hint{overflow:visible;text-overflow:clip;white-space:nowrap;}' +
+      '.omni-status-panel.omni-status-sheet{position:fixed;left:0.75rem;right:0.75rem;width:auto;}' +
+      '@media (max-width:379px){' +
+      '.omni-status-mobile .omni-status-value{font-size:0.72rem;}' +
+      '.omni-status-mobile .omni-status-hint{font-size:0.58rem;}' +
+      '.omni-status-mobile .omni-status-ico{width:1.15rem;height:1.15rem;}' +
+      '}' +
       '}';
     document.head.appendChild(style);
   }
@@ -610,12 +618,17 @@
     return '<svg class="omni-status-ico" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="1.8" aria-hidden="true"><path d="M4 19V5"/><path d="M4 19h16"/><path d="M8 15v-4"/><path d="M12 15V8"/><path d="M16 15v-6"/></svg>';
   }
 
-  function barHtml(view) {
+  function compactMoney(value) {
+    return String(value || '').replace(/\s+left$/i, '');
+  }
+
+  function barHtml(view, compact) {
+    var allowanceValue = compact ? compactMoney(view.allowanceValue) : view.allowanceValue;
     var items = [
       ['membership', view.membershipValue, view.membershipHint],
-      ['allowance', view.allowanceValue, view.allowanceHint],
+      ['allowance', allowanceValue, compact ? 'Free left' : view.allowanceHint],
       ['credits', view.creditsValue, 'Credits'],
-      ['usage', view.usageValue, 'Used this period'],
+      ['usage', view.usageValue, compact ? 'Used' : 'Used this period'],
     ];
     return (
       '<div class="omni-status-bar" role="toolbar" aria-label="Membership status">' +
@@ -738,6 +751,13 @@
       panel.style.top = rect.bottom - hostRect.top + 10 + 'px';
       panel.style.left = Math.max(8, rect.left - hostRect.left - 40) + 'px';
     }
+    if (panel.classList.contains('omni-status-sheet')) {
+      var mobileBar = document.querySelector('.omni-status-mobile .omni-status-bar');
+      if (mobileBar) {
+        var barTop = mobileBar.getBoundingClientRect().top;
+        panel.style.bottom = Math.max(12, win.innerHeight - barTop + 12) + 'px';
+      }
+    }
     state.openPanel = kind;
     var buttons = document.querySelectorAll('[data-status-panel="' + kind + '"]');
     for (var i = 0; i < buttons.length; i++) buttons[i].setAttribute('aria-expanded', 'true');
@@ -775,8 +795,8 @@
         USAGE_URL +
         '">Open My usage</a></div>';
     }
-    mount.desktop.innerHTML = barHtml(view) + sample + refresh;
-    mount.mobile.innerHTML = barHtml(view) + sample + refresh;
+    mount.desktop.innerHTML = barHtml(view, false) + sample + refresh;
+    mount.mobile.innerHTML = barHtml(view, true) + sample + refresh;
     bindBar(mount.desktop);
     bindBar(mount.mobile);
     if (state.openPanel) {

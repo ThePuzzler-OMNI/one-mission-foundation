@@ -398,6 +398,10 @@ test('sample review mode stays local and the committed flag stays off', function
     }),
     false
   );
+  const previewSrc = fs.readFileSync(path.join(ROOT, 'js/membership-preview.js'), 'utf8');
+  assert.equal(previewSrc.includes(".omni-status-mobile .omni-status-hint{display:none;}"), false);
+  assert.equal(previewSrc.includes("compact ? 'Used' : 'Used this period'"), true);
+  assert.equal(previewSrc.includes("compact ? 'Free left' : view.allowanceHint"), true);
   const chrome = fs.readFileSync(path.join(ROOT, 'js/site-chrome.js'), 'utf8');
   assert.equal(chrome.includes('__omniKingdomHandoffToken'), true);
   const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
