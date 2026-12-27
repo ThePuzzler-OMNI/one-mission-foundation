@@ -215,6 +215,24 @@ test('localhost can enable the preview for Tim without changing production hosts
   assert.equal(
     preview.resolveFlag({
       config: config,
+      hostname: '127.0.0.1',
+      search: '',
+      tabOverride: '1',
+    }),
+    true
+  );
+  assert.equal(
+    preview.resolveFlag({
+      config: config,
+      hostname: 'onemissionfoundation.org',
+      search: '',
+      tabOverride: '1',
+    }),
+    false
+  );
+  assert.equal(
+    preview.resolveFlag({
+      config: config,
       hostname: 'one-mission-foundation-git-preview.vercel.app',
       search: '?OMNI_MEMBERSHIP_PREVIEW=1',
       localOverride: '1',
@@ -380,6 +398,33 @@ test('existing members and Stripe trials are labeled correctly', function () {
   assert.equal(/No automatic charge/.test(trial.panels.membership.note), false);
 });
 
+test('live overlay members are not labeled as fictional samples', function () {
+  const live = preview.buildStatusView({
+    ok: true,
+    sample: true,
+    member: {
+      live_overlay: true,
+      sample: true,
+      plan: 'basic',
+      plan_status: 'existing',
+      prepaid_credits: 8,
+      allowance_left_usd: '0.40',
+    },
+    this_period: { equivalent_cost_usd: '0.12', ai_usage_count: 2, sms_segments: 0 },
+  });
+  assert.equal(live.sample, false);
+  assert.equal(live.preview, true);
+  assert.equal(preview.isFictionalSampleView({ sample: true, member: { live_overlay: true, sample: true } }), false);
+
+  const fictional = preview.buildStatusView(preview.sampleUsageBody(), { sample: true });
+  assert.equal(fictional.sample, true);
+  assert.equal(fictional.preview, false);
+  const src = fs.readFileSync(path.join(ROOT, 'js/membership-preview.js'), 'utf8');
+  assert.equal(src.includes('Sample data for local review.'), false);
+  assert.equal(src.includes("'<p class=\"omni-status-sample\">Sample</p>'"), true);
+  assert.equal(src.includes("Content-Type': 'text/plain'"), true);
+});
+
 test('sample review mode stays local and the committed flag stays off', function () {
   const config = { OMNI_MEMBERSHIP_PREVIEW: false };
   assert.equal(
@@ -397,6 +442,16 @@ test('sample review mode stays local and the committed flag stays off', function
       search: '?OMNI_MEMBERSHIP_PREVIEW=1&OMNI_MEMBERSHIP_PREVIEW_SAMPLE=1',
     }),
     false
+  );
+  assert.equal(
+    preview.resolveSampleMode({
+      config: config,
+      hostname: '127.0.0.1',
+      search: '',
+      tabOverride: '1',
+      sampleTabOverride: '1',
+    }),
+    true
   );
   const previewSrc = fs.readFileSync(path.join(ROOT, 'js/membership-preview.js'), 'utf8');
   assert.equal(previewSrc.includes(".omni-status-mobile .omni-status-hint{display:none;}"), false);

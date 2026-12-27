@@ -78,7 +78,7 @@ localStorage.setItem('omni_kingdom_session', JSON.stringify({
 location.reload();
 ```
 
-Sample numbers appear only on localhost and are labeled sample data. A real signed-in member never sees those sample values. The query override works only on `localhost` / `127.0.0.1`. Production hostnames ignore it. To keep the local flag on across pages, run `localStorage.setItem('omni_membership_preview_local', '1')`.
+Sample numbers appear only on localhost and are labeled Sample. A signed-in member's own preview values are labeled Preview, not Sample. The query override works only on `localhost` / `127.0.0.1` and is remembered for the current tab. Production hostnames ignore it.
 
 ## Not in this ship
 

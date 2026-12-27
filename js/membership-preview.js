@@ -10,6 +10,8 @@
   var SAMPLE_FLAG = 'OMNI_MEMBERSHIP_PREVIEW_SAMPLE';
   var CONFIG_FILE = 'membership-preview-config.json';
   var LOCAL_STORAGE_KEY = 'omni_membership_preview_local';
+  var TAB_FLAG_KEY = 'omni_membership_preview_tab';
+  var TAB_SAMPLE_KEY = 'omni_membership_preview_sample_tab';
   var SESSION_KEY = 'omni_membership_preview_session';
   var USAGE_HASH = 'my-usage';
   var LINK_ATTR = 'data-omni-membership-preview';
@@ -76,6 +78,7 @@
     if (configEnabled(opts.config)) return true;
     if (!isLocalReviewHost(opts.hostname)) return false;
     if (readQueryFlag(opts.search)) return true;
+    if (truthyFlag(opts.tabOverride)) return true;
     return truthyFlag(opts.localOverride);
   }
 
@@ -83,7 +86,23 @@
     opts = opts || {};
     if (!isLocalReviewHost(opts.hostname)) return false;
     if (!resolveFlag(opts)) return false;
-    return truthyFlag(readQueryValue(opts.search, SAMPLE_FLAG)) || truthyFlag(opts.sampleOverride);
+    return (
+      truthyFlag(readQueryValue(opts.search, SAMPLE_FLAG)) ||
+      truthyFlag(opts.sampleOverride) ||
+      truthyFlag(opts.sampleTabOverride)
+    );
+  }
+
+  function isLiveOverlayMember(member) {
+    return !!(member && member.live_overlay === true);
+  }
+
+  function isFictionalSampleView(usageBody, opts) {
+    opts = opts || {};
+    if (opts.sample) return true;
+    var member = usageBody && (usageBody.member || usageBody);
+    if (isLiveOverlayMember(member)) return false;
+    return !!(usageBody && usageBody.sample) || !!(member && member.sample);
   }
 
   function usageHref(profileUrl) {
@@ -291,7 +310,8 @@
     var period = usageBody.this_period || {};
     var now = opts.now || Date.now();
     var tz = opts.timeZone;
-    var sample = !!(opts.sample || usageBody.sample);
+    var sample = isFictionalSampleView(usageBody, opts);
+    var previewNote = !sample && isLiveOverlayMember(member);
     var allowanceCents = member.allowance_left_cents;
     if (allowanceCents == null) allowanceCents = usageBody.allowance_left_cents;
     var allowanceUsd =
@@ -353,6 +373,7 @@
     return {
       available: true,
       sample: sample,
+      preview: previewNote,
       membershipValue: planLabel(member),
       membershipHint: membershipHint,
       allowanceValue: allowanceUsd ? allowanceUsd + ' left' : DASH,
@@ -444,6 +465,8 @@
     SAMPLE_FLAG: SAMPLE_FLAG,
     CONFIG_FILE: CONFIG_FILE,
     LOCAL_STORAGE_KEY: LOCAL_STORAGE_KEY,
+    TAB_FLAG_KEY: TAB_FLAG_KEY,
+    TAB_SAMPLE_KEY: TAB_SAMPLE_KEY,
     SESSION_KEY: SESSION_KEY,
     USAGE_HASH: USAGE_HASH,
     LINK_ATTR: LINK_ATTR,
@@ -461,6 +484,8 @@
     configEnabled: configEnabled,
     resolveFlag: resolveFlag,
     resolveSampleMode: resolveSampleMode,
+    isLiveOverlayMember: isLiveOverlayMember,
+    isFictionalSampleView: isFictionalSampleView,
     usageHref: usageHref,
     findAuthControl: findAuthControl,
     applyUsageLink: applyUsageLink,
@@ -508,13 +533,37 @@
     }
   }
 
+  function tabValue(key) {
+    try {
+      return win.sessionStorage.getItem(key);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function persistTabFlag(key, on) {
+    try {
+      if (on) win.sessionStorage.setItem(key, '1');
+    } catch (e) {
+      /* tab storage unavailable */
+    }
+  }
+
   function refreshFlag() {
     var loc = win.location || {};
+    var localHost = isLocalReviewHost(loc.hostname);
+    if (localHost && readQueryFlag(loc.search)) persistTabFlag(TAB_FLAG_KEY, true);
+    if (localHost && truthyFlag(readQueryValue(loc.search, SAMPLE_FLAG))) {
+      persistTabFlag(TAB_FLAG_KEY, true);
+      persistTabFlag(TAB_SAMPLE_KEY, true);
+    }
     var opts = {
       config: state.config,
       hostname: loc.hostname,
       search: loc.search,
       localOverride: localOverride(),
+      tabOverride: localHost ? tabValue(TAB_FLAG_KEY) : null,
+      sampleTabOverride: localHost ? tabValue(TAB_SAMPLE_KEY) : null,
     };
     state.enabled = resolveFlag(opts);
     state.sample = resolveSampleMode(opts);
@@ -738,7 +787,7 @@
       '</dl>' +
       '<p class="omni-status-note">' +
       escapeHtml(panelData.note || '') +
-      (view.sample ? ' Sample data for local review.' : '') +
+      (view.sample ? ' Sample' : view.preview ? ' Preview' : '') +
       '</p>' +
       '<a class="omni-status-history" href="' +
       USAGE_URL +
@@ -776,7 +825,11 @@
   function renderBar() {
     var mount = ensureMount();
     var view = state.view || unavailableView();
-    var sample = view.sample ? '<p class="omni-status-sample">Sample data for local review.</p>' : '';
+    var sample = view.sample
+      ? '<p class="omni-status-sample">Sample</p>'
+      : view.preview
+        ? '<p class="omni-status-sample">Preview</p>'
+        : '';
     var refresh = '';
     if (!view.available && !state.sample) {
       var signIn = '';
