@@ -13,6 +13,10 @@
   var TAB_FLAG_KEY = 'omni_membership_preview_tab';
   var TAB_SAMPLE_KEY = 'omni_membership_preview_sample_tab';
   var SESSION_KEY = 'omni_membership_preview_session';
+  var SESSION_EXP_KEY = 'omni_membership_preview_session_exp';
+  var SESSION_TTL_MS = 72 * 60 * 60 * 1000;
+  var REVOKE_TIMEOUT_MS = 1200;
+  var DISPLAY_TZ = 'America/New_York';
   var USAGE_HASH = 'my-usage';
   var LINK_ATTR = 'data-omni-membership-preview';
   var HUB_ORIGIN = 'https://onemissionnetworkandinstitute.org';
@@ -22,6 +26,7 @@
   var API_ORIGIN = 'https://onemission-omni-chat.azurewebsites.net';
   var ME_URL = API_ORIGIN + '/api/membership-preview/me';
   var USAGE_API_URL = API_ORIGIN + '/api/membership-preview/me/usage';
+  var REVOKE_URL = API_ORIGIN + '/api/membership-preview/session/revoke';
   var READY_EVENT = 'omf-chrome-ready';
   var DASH = '—';
 
@@ -210,7 +215,7 @@
     return moneyFromUsd(Number(value) / 100);
   }
 
-  function formatWhen(iso, timeZone) {
+  function formatWhen(iso) {
     if (!iso) return null;
     var date = new Date(iso);
     if (isNaN(date.getTime())) return null;
@@ -220,12 +225,59 @@
         day: 'numeric',
         hour: 'numeric',
         minute: '2-digit',
-        timeZone: timeZone || undefined,
+        timeZone: DISPLAY_TZ,
         timeZoneName: 'short',
       }).format(date);
     } catch (e) {
       return date.toISOString();
     }
+  }
+
+  function formatDay(iso) {
+    if (!iso) return null;
+    var date = new Date(iso);
+    if (isNaN(date.getTime())) return null;
+    try {
+      return new Intl.DateTimeFormat('en-US', {
+        month: 'short',
+        day: 'numeric',
+        timeZone: DISPLAY_TZ,
+      }).format(date);
+    } catch (e) {
+      return date.toISOString();
+    }
+  }
+
+  function isPreviewMemberToken(token) {
+    var value = String(token || '');
+    return value.indexOf('preview_') === 0 && value.indexOf('preview_steward_') !== 0;
+  }
+
+  function sessionExpired(expiresAt, now) {
+    if (!expiresAt) return false;
+    var end = Date.parse(expiresAt);
+    if (!isFinite(end)) return true;
+    return end <= (now || Date.now());
+  }
+
+  function defaultExpiryIso(now) {
+    return new Date((now || Date.now()) + SESSION_TTL_MS).toISOString();
+  }
+
+  function creditValueNote(usageBody, member) {
+    var label =
+      (usageBody && usageBody.prepaid_balance_label) ||
+      (member && member.prepaid_balance_label) ||
+      '';
+    if (label) return String(label);
+    return 'Estimated credit value at $0.10 each. This may include free credits.';
+  }
+
+  function periodLabel(usageBody, member) {
+    if (isLiveOverlayMember(member) || (usageBody && usageBody.this_period && usageBody.this_period.period_days === 7)) {
+      return 'Last 7 days';
+    }
+    return 'This period';
   }
 
   function daysLeft(iso, now) {
@@ -330,14 +382,22 @@
         : moneyFromCents(period.equivalent_cost_cents);
     var freeEnd = member.free_ends_at || usageBody.free_period_end;
     var renewal = member.renewal_at || usageBody.renewal_at;
+    var livePeriod = periodLabel(usageBody, member);
+    var creditNote = creditValueNote(usageBody, member);
+    var creditUsd =
+      member.prepaid_balance_usd != null
+        ? moneyFromUsd(member.prepaid_balance_usd)
+        : usageBody.prepaid_balance_usd != null
+          ? moneyFromUsd(usageBody.prepaid_balance_usd)
+          : null;
     var left = daysLeft(freeEnd, now);
     var membershipHint = DASH;
     if (isTemporaryFree(member) && String(member.plan_status) !== 'free_ended' && left != null) {
       membershipHint = left + (left === 1 ? ' day left' : ' days left');
     } else if (isStripeTrial(member) && renewal) {
-      membershipHint = 'Trial ends ' + (formatWhen(renewal, tz) || '');
+      membershipHint = 'Trial ends ' + (formatDay(renewal) || '');
     } else if (renewal) {
-      membershipHint = 'Renews ' + (formatWhen(renewal, tz) || '');
+      membershipHint = 'Renews ' + (formatDay(renewal) || '');
     } else if (isExistingMember(member)) {
       membershipHint = 'Current plan';
     } else if (String(member.plan_status) === 'free_ended') {
@@ -381,14 +441,15 @@
       allowanceMeter: meter,
       creditsValue: creditsText == null ? DASH : creditsText,
       usageValue: usageUsd || DASH,
+      usageHint: livePeriod,
       panels: {
         membership: {
           title: 'Membership',
           lead: planLabel(member),
           rows: [
             ['Status', membershipHint],
-            ['Free period ends', formatWhen(freeEnd, tz) || DASH],
-            ['Renewal', formatWhen(renewal, tz) || DASH],
+            ['Free period ends', formatWhen(freeEnd) || DASH],
+            ['Renewal', formatWhen(renewal) || DASH],
           ],
           note: chargeNote,
         },
@@ -399,7 +460,7 @@
           rows: [
             ['AI usage', period.ai_usage_count != null ? period.ai_usage_count + ' uses' : DASH],
             ['Text messages', period.sms_segments != null ? period.sms_segments + ' segments' : DASH],
-            ['Free period ends', formatWhen(freeEnd, tz) || DASH],
+            ['Free period ends', formatWhen(freeEnd) || DASH],
           ],
           note: isTemporaryFree(member)
             ? 'No automatic charge when your free period ends.'
@@ -410,19 +471,26 @@
         credits: {
           title: 'Credits',
           lead: creditsText == null ? DASH : creditsText + ' credits',
-          rows: [['Credit value', '$0.10 each']],
-          note: 'Your remaining credit balance.',
+          rows: [
+            ['Estimated credit value', creditUsd || DASH],
+          ],
+          note: creditNote,
         },
         usage: {
           title: 'Usage',
           lead: usageUsd ? usageUsd + ' estimated' : DASH,
+          periodLabel: livePeriod,
           rows: [
+            ['Period', livePeriod],
             ['AI usage', period.ai_usage_count != null ? String(period.ai_usage_count) : DASH],
             ['Text messages', period.sms_segments != null ? String(period.sms_segments) : DASH],
             ['Measured cost', period.measured_cost_usd != null ? moneyFromUsd(period.measured_cost_usd) : DASH],
             ['Rounding', period.rounding_usd != null ? moneyFromUsd(period.rounding_usd) : DASH],
           ],
-          note: 'Estimated cost for this period.',
+          note:
+            livePeriod === 'Last 7 days'
+              ? 'Estimated recorded usage for the last 7 days.'
+              : 'Estimated cost for this period.',
         },
       },
     };
@@ -468,6 +536,9 @@
     TAB_FLAG_KEY: TAB_FLAG_KEY,
     TAB_SAMPLE_KEY: TAB_SAMPLE_KEY,
     SESSION_KEY: SESSION_KEY,
+    SESSION_EXP_KEY: SESSION_EXP_KEY,
+    REVOKE_URL: REVOKE_URL,
+    DISPLAY_TZ: DISPLAY_TZ,
     USAGE_HASH: USAGE_HASH,
     LINK_ATTR: LINK_ATTR,
     HUB_ORIGIN: HUB_ORIGIN,
@@ -497,6 +568,11 @@
     isStripeTrial: isStripeTrial,
     isExistingMember: isExistingMember,
     unavailableView: unavailableView,
+    isPreviewMemberToken: isPreviewMemberToken,
+    sessionExpired: sessionExpired,
+    formatWhen: formatWhen,
+    creditValueNote: creditValueNote,
+    periodLabel: periodLabel,
   };
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -572,16 +648,29 @@
 
   function readPreviewSession() {
     try {
-      return win.sessionStorage.getItem(SESSION_KEY) || '';
+      var token = win.sessionStorage.getItem(SESSION_KEY) || '';
+      var expiresAt = win.sessionStorage.getItem(SESSION_EXP_KEY) || '';
+      if (!token) return '';
+      if (!isPreviewMemberToken(token) || sessionExpired(expiresAt)) {
+        clearPreviewSession();
+        revokePreviewSession(token);
+        return '';
+      }
+      return token;
     } catch (e) {
       return '';
     }
   }
 
-  function writePreviewSession(token) {
+  function writePreviewSession(token, expiresAt) {
     try {
-      if (token) win.sessionStorage.setItem(SESSION_KEY, token);
-      else win.sessionStorage.removeItem(SESSION_KEY);
+      if (token && isPreviewMemberToken(token)) {
+        win.sessionStorage.setItem(SESSION_KEY, token);
+        win.sessionStorage.setItem(SESSION_EXP_KEY, expiresAt || defaultExpiryIso());
+      } else {
+        win.sessionStorage.removeItem(SESSION_KEY);
+        win.sessionStorage.removeItem(SESSION_EXP_KEY);
+      }
     } catch (e) {
       /* tab storage unavailable */
     }
@@ -595,6 +684,46 @@
     } catch (e) {
       win.__omniKingdomHandoffToken = '';
     }
+  }
+
+  function revokePreviewSession(token) {
+    if (!isPreviewMemberToken(token) || !win.fetch) return;
+    var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = win.setTimeout(function () {
+      if (controller) controller.abort();
+    }, REVOKE_TIMEOUT_MS);
+    try {
+      win
+        .fetch(REVOKE_URL, {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer ' + token,
+            Accept: 'application/json',
+          },
+          credentials: 'omit',
+          mode: 'cors',
+          cache: 'no-store',
+          keepalive: true,
+          signal: controller ? controller.signal : undefined,
+        })
+        .catch(function () {})
+        .then(function () {
+          win.clearTimeout(timer);
+        });
+    } catch (e) {
+      win.clearTimeout(timer);
+    }
+  }
+
+  function signOutPreview() {
+    var token = '';
+    try {
+      token = win.sessionStorage.getItem(SESSION_KEY) || '';
+    } catch (e) {
+      token = '';
+    }
+    clearPreviewSession();
+    revokePreviewSession(token);
   }
 
   function ensureCss() {
@@ -677,7 +806,11 @@
       ['membership', view.membershipValue, view.membershipHint],
       ['allowance', allowanceValue, compact ? 'Free left' : view.allowanceHint],
       ['credits', view.creditsValue, 'Credits'],
-      ['usage', view.usageValue, compact ? 'Used' : 'Used this period'],
+      [
+        'usage',
+        view.usageValue,
+        view.usageHint === 'Last 7 days' ? 'Last 7 days' : compact ? 'Used' : 'Used this period',
+      ],
     ];
     return (
       '<div class="omni-status-bar" role="toolbar" aria-label="Membership status">' +
@@ -787,8 +920,12 @@
       '</dl>' +
       '<p class="omni-status-note">' +
       escapeHtml(panelData.note || '') +
-      (view.sample ? ' Sample' : view.preview ? ' Preview' : '') +
       '</p>' +
+      (view.sample
+        ? '<p class="omni-status-note">Sample</p>'
+        : view.preview
+          ? '<p class="omni-status-note">Preview</p>'
+          : '') +
       '<a class="omni-status-history" href="' +
       USAGE_URL +
       '">View usage history</a>';
@@ -873,7 +1010,7 @@
   }
 
   function exchangeMemberSession(token) {
-    if (!token) return Promise.resolve('');
+    if (!token) return Promise.resolve(null);
     return win
       .fetch(MEMBER_SESSION_URL, {
         method: 'POST',
@@ -887,15 +1024,18 @@
         body: JSON.stringify({ token: token }),
       })
       .then(function (res) {
-        if (!res || !res.ok) return '';
+        if (!res || !res.ok) return null;
         return res.json().then(function (body) {
-          if (!body || body.ok !== true || body.role !== 'member') return '';
-          if (typeof body.session_token !== 'string' || !body.session_token) return '';
-          return body.session_token;
+          if (!body || body.ok !== true || body.role !== 'member') return null;
+          if (typeof body.session_token !== 'string' || !isPreviewMemberToken(body.session_token)) return null;
+          return {
+            token: body.session_token,
+            expiresAt: typeof body.expires_at === 'string' && body.expires_at ? body.expires_at : defaultExpiryIso(),
+          };
         });
       })
       .catch(function () {
-        return '';
+        return null;
       });
   }
 
@@ -912,11 +1052,14 @@
         cache: 'no-store',
       })
       .then(function (res) {
-        if (!res || !res.ok) return null;
-        return res.json();
+        if (!res) return { status: 0, body: null };
+        if (!res.ok) return { status: res.status, body: null };
+        return res.json().then(function (body) {
+          return { status: res.status, body: body };
+        });
       })
       .catch(function () {
-        return null;
+        return { status: 0, body: null };
       });
   }
 
@@ -924,7 +1067,6 @@
     if (state.sample) {
       state.view = buildStatusView(sampleUsageBody(), {
         sample: true,
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
       return Promise.resolve(state.view);
     }
@@ -938,22 +1080,26 @@
           } catch (e) {
             win.__omniKingdomHandoffToken = '';
           }
-          if (minted) writePreviewSession(minted);
-          return minted;
+          if (minted && minted.token) writePreviewSession(minted.token, minted.expiresAt);
+          return minted && minted.token ? minted.token : '';
         });
     return tokenPromise.then(function (sessionToken) {
       if (!sessionToken) {
         state.view = unavailableView('Refresh sign-in to load your membership status.');
         return state.view;
       }
-      return fetchUsage(sessionToken).then(function (body) {
-        if (!body) {
+      return fetchUsage(sessionToken).then(function (result) {
+        if (!result || result.status === 401) {
+          clearPreviewSession();
+          state.view = unavailableView('Refresh sign-in to load your membership status.');
+          return state.view;
+        }
+        if (!result.body) {
           state.view = unavailableView('Membership details are unavailable.');
           return state.view;
         }
-        state.view = buildStatusView(body, {
+        state.view = buildStatusView(result.body, {
           sample: false,
-          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         });
         return state.view;
       });
@@ -972,7 +1118,7 @@
     ensureCss();
     applyUsageLink(document, true, USAGE_URL);
     if (!isIn) {
-      clearPreviewSession();
+      signOutPreview();
       hideBar();
       return;
     }
@@ -1043,7 +1189,7 @@
     });
     document.addEventListener('click', function (event) {
       var a = event.target && event.target.closest ? event.target.closest('a') : null;
-      if (a && /sign out/i.test(String(a.textContent || ''))) clearPreviewSession();
+      if (a && /sign out/i.test(String(a.textContent || ''))) signOutPreview();
     });
     loadConfig().then(function () {
       hookAuthPaint();

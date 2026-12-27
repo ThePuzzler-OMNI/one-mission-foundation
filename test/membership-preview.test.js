@@ -359,7 +359,8 @@ test('status view uses API values and never invents zeros for missing data', fun
   assert.equal(sample.creditsValue, '0');
   assert.equal(sample.usageValue, '$0.06');
   assert.match(sample.panels.allowance.note, /No automatic charge/);
-  assert.match(sample.panels.allowance.rows[2][1], /ET|EST|EDT/);
+  assert.match(sample.panels.allowance.rows[2][1], /EST|EDT/);
+  assert.match(sample.panels.allowance.rows[2][1], /Dec 30/);
 });
 
 test('existing members and Stripe trials are labeled correctly', function () {
@@ -462,4 +463,56 @@ test('sample review mode stays local and the committed flag stays off', function
   const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
   const csp = vercel.headers[0].headers[0].value;
   assert.equal(csp.includes('https://onemission-omni-chat.azurewebsites.net'), true);
+  assert.equal(csp.includes('localhost'), false);
+  assert.equal(csp.includes('127.0.0.1'), false);
+  const configText = fs.readFileSync(path.join(ROOT, 'js/membership-preview-config.json'), 'utf8');
+  assert.equal(configText.includes('ALLOW_LOCALHOST'), false);
+  assert.equal(configText.includes('localhost'), false);
+});
+
+test('preview sessions expire and only preview member tokens are revoked', function () {
+  assert.equal(preview.isPreviewMemberToken('preview_abc'), true);
+  assert.equal(preview.isPreviewMemberToken('preview_steward_abc'), false);
+  assert.equal(preview.isPreviewMemberToken('live_session'), false);
+  assert.equal(preview.sessionExpired('2026-12-01T00:00:00Z', Date.parse('2026-12-02T00:00:00Z')), true);
+  assert.equal(preview.sessionExpired('2026-12-30T00:00:00Z', Date.parse('2026-12-02T00:00:00Z')), false);
+  const src = fs.readFileSync(path.join(ROOT, 'js/membership-preview.js'), 'utf8');
+  assert.equal(src.includes('/api/membership-preview/session/revoke'), true);
+  assert.equal(src.includes('keepalive: true'), true);
+  assert.equal(src.includes("Content-Type': 'text/plain'"), true);
+  assert.equal(src.includes('sampleUsageBody()'), true);
+});
+
+test('live overlay usage is labeled as the last 7 days and credits are an estimated value', function () {
+  const live = preview.buildStatusView({
+    ok: true,
+    sample: true,
+    prepaid_balance_label: 'Display equivalent of the remaining credit count at $0.10. This is not a purchased-dollar balance when free or promotional credits may be included.',
+    member: {
+      live_overlay: true,
+      sample: true,
+      plan: 'basic',
+      plan_status: 'existing',
+      prepaid_credits: 8,
+      prepaid_balance_usd: '0.80',
+      allowance_left_usd: '0.40',
+      renewal_at: '2026-12-30T00:00:00Z',
+    },
+    this_period: {
+      period_days: 7,
+      equivalent_cost_usd: '0.12',
+      ai_usage_count: 2,
+      sms_segments: 1,
+    },
+  });
+  assert.equal(live.usageHint, 'Last 7 days');
+  assert.equal(live.panels.usage.rows[0][1], 'Last 7 days');
+  assert.match(live.panels.usage.note, /last 7 days/);
+  assert.match(live.panels.credits.note, /not a purchased-dollar balance|free credits/i);
+  assert.equal(live.panels.credits.rows[0][0], 'Estimated credit value');
+  assert.match(preview.formatWhen('2026-12-30T00:00:00Z'), /EST|EDT/);
+  assert.equal(live.membershipHint, 'Renews Dec 29');
+  const src = fs.readFileSync(path.join(ROOT, 'js/membership-preview.js'), 'utf8');
+  assert.equal(src.includes("view.preview ? ' Preview'"), false);
+  assert.equal(src.includes('<p class="omni-status-note">Preview</p>'), true);
 });
