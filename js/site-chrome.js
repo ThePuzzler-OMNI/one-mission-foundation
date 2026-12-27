@@ -328,6 +328,7 @@
     bindMobile();
     mountCompanionDoors();
     ensureKingdomAuth();
+    ensureMembershipPreview();
     signalChromeReady();
     var footers = document.querySelectorAll('footer');
     if (!footers.length) {
@@ -382,6 +383,17 @@
     return 'js/omni-kingdom-auth.js';
   }
 
+  function membershipPreviewSrc() {
+    var scripts = document.getElementsByTagName('script');
+    for (var i = scripts.length - 1; i >= 0; i--) {
+      var src = scripts[i].getAttribute('src') || '';
+      if (/site-chrome\.js(?:\?|#|$)/.test(src)) {
+        return src.replace(/site-chrome\.js(?=(\?|#|$))/, 'membership-preview.js');
+      }
+    }
+    return 'js/membership-preview.js';
+  }
+
   function ensureKingdomAuth() {
     function paint() {
       if (window.omniKingdomAuth && typeof window.omniKingdomAuth.paint === 'function') {
@@ -404,6 +416,20 @@
     paint();
   }
 
+  function ensureMembershipPreview() {
+    var existing = document.querySelector(
+      'script[data-omni-membership-preview-loader], script[src*="membership-preview.js"]'
+    );
+    if (existing) return;
+    existing = document.createElement('script');
+    existing.setAttribute('data-omni-membership-preview-loader', '');
+    existing.addEventListener('error', function () {
+      console.warn('[foundation site-chrome] membership preview script failed to load');
+    });
+    existing.src = membershipPreviewSrc();
+    document.head.appendChild(existing);
+  }
+
   function signalChromeReady() {
     try {
       document.dispatchEvent(new CustomEvent(KINGDOM_AUTH_EVENT));
@@ -415,6 +441,7 @@
   function boot() {
     if (document.documentElement.getAttribute('data-site-chrome') === 'skip') {
       ensureKingdomAuth();
+      ensureMembershipPreview();
       signalChromeReady();
       return;
     }
