@@ -1,20 +1,27 @@
 /**
- * One Mission Foundation — flagged link to the shared hub membership and usage view.
- * Flag OMNI_MEMBERSHIP_PREVIEW defaults off. This file never writes to a backend
- * and never holds secrets. Authorization stays on the hub profile.
+ * One Mission Foundation — flagged membership status bar.
+ * Flag OMNI_MEMBERSHIP_PREVIEW defaults off. No secrets. No live-store writes.
+ * Display-only kingdom session is not proof of identity.
  */
 (function (root) {
   'use strict';
 
   var FLAG_NAME = 'OMNI_MEMBERSHIP_PREVIEW';
+  var SAMPLE_FLAG = 'OMNI_MEMBERSHIP_PREVIEW_SAMPLE';
   var CONFIG_FILE = 'membership-preview-config.json';
   var LOCAL_STORAGE_KEY = 'omni_membership_preview_local';
+  var SESSION_KEY = 'omni_membership_preview_session';
   var USAGE_HASH = 'my-usage';
   var LINK_ATTR = 'data-omni-membership-preview';
   var HUB_ORIGIN = 'https://onemissionnetworkandinstitute.org';
   var PROFILE_URL = HUB_ORIGIN + '/profile.html';
   var USAGE_URL = PROFILE_URL + '#' + USAGE_HASH;
+  var MEMBER_SESSION_URL = HUB_ORIGIN + '/api/kingdom/handoff/member-session';
+  var API_ORIGIN = 'https://onemission-omni-chat.azurewebsites.net';
+  var ME_URL = API_ORIGIN + '/api/membership-preview/me';
+  var USAGE_API_URL = API_ORIGIN + '/api/membership-preview/me/usage';
   var READY_EVENT = 'omf-chrome-ready';
+  var DASH = '—';
 
   function truthyFlag(value) {
     var v = String(value == null ? '' : value)
@@ -30,10 +37,10 @@
     return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
   }
 
-  function readQueryFlag(search) {
+  function readQueryValue(search, name) {
     var raw = String(search || '');
     if (raw.charAt(0) === '?') raw = raw.slice(1);
-    if (!raw) return false;
+    if (!raw) return '';
     var parts = raw.split('&');
     for (var i = 0; i < parts.length; i++) {
       if (!parts[i]) continue;
@@ -45,15 +52,18 @@
       } catch (e) {
         /* keep */
       }
-      if (key !== FLAG_NAME) continue;
+      if (key !== name) continue;
       try {
-        val = decodeURIComponent(val);
+        return decodeURIComponent(val);
       } catch (e2) {
-        /* keep */
+        return val;
       }
-      return truthyFlag(val);
     }
-    return false;
+    return '';
+  }
+
+  function readQueryFlag(search) {
+    return truthyFlag(readQueryValue(search, FLAG_NAME));
   }
 
   function configEnabled(config) {
@@ -67,6 +77,13 @@
     if (!isLocalReviewHost(opts.hostname)) return false;
     if (readQueryFlag(opts.search)) return true;
     return truthyFlag(opts.localOverride);
+  }
+
+  function resolveSampleMode(opts) {
+    opts = opts || {};
+    if (!isLocalReviewHost(opts.hostname)) return false;
+    if (!resolveFlag(opts)) return false;
+    return truthyFlag(readQueryValue(opts.search, SAMPLE_FLAG)) || truthyFlag(opts.sampleOverride);
   }
 
   function usageHref(profileUrl) {
@@ -156,26 +173,305 @@
     return 'js/' + CONFIG_FILE;
   }
 
+  function isFiniteNumber(value) {
+    return typeof value === 'number' && isFinite(value);
+  }
+
+  function moneyFromUsd(value) {
+    if (value == null || value === '') return null;
+    var n = typeof value === 'number' ? value : Number(value);
+    if (!isFinite(n)) return null;
+    return '$' + n.toFixed(2);
+  }
+
+  function moneyFromCents(value) {
+    if (!isFiniteNumber(value) && !(typeof value === 'string' && value !== '' && isFinite(Number(value)))) {
+      return null;
+    }
+    return moneyFromUsd(Number(value) / 100);
+  }
+
+  function formatWhen(iso, timeZone) {
+    if (!iso) return null;
+    var date = new Date(iso);
+    if (isNaN(date.getTime())) return null;
+    try {
+      return new Intl.DateTimeFormat('en-US', {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone: timeZone || undefined,
+        timeZoneName: 'short',
+      }).format(date);
+    } catch (e) {
+      return date.toISOString();
+    }
+  }
+
+  function daysLeft(iso, now) {
+    if (!iso) return null;
+    var end = Date.parse(iso);
+    if (!isFinite(end)) return null;
+    var ms = end - (now || Date.now());
+    if (ms <= 0) return 0;
+    return Math.ceil(ms / 86400000);
+  }
+
+  function stripeStatus(member) {
+    var existing = member && member.existing_membership;
+    var raw =
+      (existing && existing.stripe_subscription_status) ||
+      (member && member.plan_status) ||
+      '';
+    return String(raw || '')
+      .trim()
+      .toLowerCase();
+  }
+
+  function isStripeTrial(member) {
+    var status = stripeStatus(member);
+    return status === 'trialing' || status === 'trial';
+  }
+
+  function isTemporaryFree(member) {
+    if (!member) return false;
+    if (member.live_overlay) return false;
+    var plan = String(member.plan || '');
+    var status = String(member.plan_status || '');
+    return plan === 'free_temp' || status === 'free_active' || status === 'free_ended';
+  }
+
+  function isExistingMember(member) {
+    if (!member) return false;
+    if (member.live_overlay) return true;
+    return String(member.plan_status || '') === 'existing';
+  }
+
+  function planLabel(member) {
+    if (!member) return DASH;
+    if (isTemporaryFree(member) && String(member.plan_status) !== 'free_ended') return 'Free';
+    if (String(member.plan_status) === 'free_ended') return 'Free ended';
+    if (isStripeTrial(member)) return 'Trial';
+    var plan = String(
+      (member.existing_membership && member.existing_membership.plan_tier) || member.plan || ''
+    );
+    if (plan === 'mem_basic_monthly' || (plan === 'basic' && member.billing_interval === 'month')) {
+      return 'Basic monthly';
+    }
+    if (plan === 'mem_basic_annual' || (plan === 'basic' && member.billing_interval === 'year')) {
+      return 'Basic annual';
+    }
+    if (plan === 'basic') return 'Basic';
+    if (isExistingMember(member)) return plan && plan !== 'free' ? plan : 'Current plan';
+    if (plan === 'joined' || plan === 'none' || plan === 'free') return 'Member';
+    return plan || DASH;
+  }
+
+  function unavailableView(reason) {
+    return {
+      available: false,
+      sample: false,
+      reason: reason || 'Membership details are unavailable.',
+      membershipValue: DASH,
+      membershipHint: 'Unavailable',
+      allowanceValue: DASH,
+      allowanceHint: 'Unavailable',
+      creditsValue: DASH,
+      usageValue: DASH,
+      panels: {},
+    };
+  }
+
+  function buildStatusView(usageBody, opts) {
+    opts = opts || {};
+    if (!usageBody || usageBody.ok === false) return unavailableView(opts.reason);
+    var member = usageBody.member || usageBody;
+    if (!member || typeof member !== 'object') return unavailableView();
+    var period = usageBody.this_period || {};
+    var now = opts.now || Date.now();
+    var tz = opts.timeZone;
+    var sample = !!(opts.sample || usageBody.sample);
+    var allowanceCents = member.allowance_left_cents;
+    if (allowanceCents == null) allowanceCents = usageBody.allowance_left_cents;
+    var allowanceUsd =
+      member.allowance_left_usd != null
+        ? moneyFromUsd(member.allowance_left_usd)
+        : moneyFromCents(allowanceCents);
+    var credits =
+      member.prepaid_credits != null
+        ? member.prepaid_credits
+        : usageBody.prepaid_credits;
+    var creditsText = isFiniteNumber(Number(credits)) && credits !== '' && credits != null ? String(credits) : null;
+    if (credits != null && credits !== '' && !isFinite(Number(credits))) creditsText = null;
+    var usageUsd =
+      period.equivalent_cost_usd != null
+        ? moneyFromUsd(period.equivalent_cost_usd)
+        : moneyFromCents(period.equivalent_cost_cents);
+    var freeEnd = member.free_ends_at || usageBody.free_period_end;
+    var renewal = member.renewal_at || usageBody.renewal_at;
+    var left = daysLeft(freeEnd, now);
+    var membershipHint = DASH;
+    if (isTemporaryFree(member) && String(member.plan_status) !== 'free_ended' && left != null) {
+      membershipHint = left + (left === 1 ? ' day left' : ' days left');
+    } else if (isStripeTrial(member) && renewal) {
+      membershipHint = 'Trial ends ' + (formatWhen(renewal, tz) || '');
+    } else if (renewal) {
+      membershipHint = 'Renews ' + (formatWhen(renewal, tz) || '');
+    } else if (isExistingMember(member)) {
+      membershipHint = 'Current plan';
+    } else if (String(member.plan_status) === 'free_ended') {
+      membershipHint = 'Free period ended';
+    }
+
+    var chargeNote;
+    if (isTemporaryFree(member) && String(member.plan_status) !== 'free_ended') {
+      chargeNote = 'No automatic charge when your free period ends.';
+    } else if (isStripeTrial(member)) {
+      chargeNote = 'This Stripe trial charges when it ends unless you cancel.';
+    } else if (isExistingMember(member)) {
+      chargeNote = 'Your existing membership stays as it is.';
+    } else {
+      chargeNote = 'Open usage history for plan details.';
+    }
+
+    var totalAllowance =
+      member.free_allowance_cents != null
+        ? moneyFromCents(member.free_allowance_cents)
+        : usageBody.settings && usageBody.settings.free_allowance_usd
+          ? moneyFromUsd(usageBody.settings.free_allowance_usd)
+          : null;
+    var meter = 0;
+    if (isFiniteNumber(Number(allowanceCents)) && member.free_allowance_cents) {
+      meter = Math.max(0, Math.min(100, (Number(allowanceCents) / Number(member.free_allowance_cents)) * 100));
+    } else if (allowanceUsd && totalAllowance) {
+      var leftN = Number(String(member.allowance_left_usd || usageBody.allowance_left_usd || ''));
+      var totalN = Number(String((usageBody.settings && usageBody.settings.free_allowance_usd) || ''));
+      if (isFinite(leftN) && isFinite(totalN) && totalN > 0) meter = Math.max(0, Math.min(100, (leftN / totalN) * 100));
+    }
+
+    return {
+      available: true,
+      sample: sample,
+      membershipValue: planLabel(member),
+      membershipHint: membershipHint,
+      allowanceValue: allowanceUsd ? allowanceUsd + ' left' : DASH,
+      allowanceHint: allowanceUsd ? 'Free allowance left' : 'Unavailable',
+      allowanceMeter: meter,
+      creditsValue: creditsText == null ? DASH : creditsText,
+      usageValue: usageUsd || DASH,
+      panels: {
+        membership: {
+          title: 'Membership',
+          lead: planLabel(member),
+          rows: [
+            ['Status', membershipHint],
+            ['Free period ends', formatWhen(freeEnd, tz) || DASH],
+            ['Renewal', formatWhen(renewal, tz) || DASH],
+          ],
+          note: chargeNote,
+        },
+        allowance: {
+          title: 'Free allowance',
+          lead: allowanceUsd ? allowanceUsd + ' left' : DASH,
+          meter: meter,
+          rows: [
+            ['AI usage', period.ai_usage_count != null ? period.ai_usage_count + ' uses' : DASH],
+            ['Text messages', period.sms_segments != null ? period.sms_segments + ' segments' : DASH],
+            ['Free period ends', formatWhen(freeEnd, tz) || DASH],
+          ],
+          note: isTemporaryFree(member)
+            ? 'No automatic charge when your free period ends.'
+            : isExistingMember(member)
+              ? 'Existing members are not moved onto the temporary free level.'
+              : 'Allowance details come from your membership record.',
+        },
+        credits: {
+          title: 'Credits',
+          lead: creditsText == null ? DASH : creditsText + ' credits',
+          rows: [['Credit value', '$0.10 each']],
+          note: 'Your remaining credit balance.',
+        },
+        usage: {
+          title: 'Usage',
+          lead: usageUsd ? usageUsd + ' estimated' : DASH,
+          rows: [
+            ['AI usage', period.ai_usage_count != null ? String(period.ai_usage_count) : DASH],
+            ['Text messages', period.sms_segments != null ? String(period.sms_segments) : DASH],
+            ['Measured cost', period.measured_cost_usd != null ? moneyFromUsd(period.measured_cost_usd) : DASH],
+            ['Rounding', period.rounding_usd != null ? moneyFromUsd(period.rounding_usd) : DASH],
+          ],
+          note: 'Estimated cost for this period.',
+        },
+      },
+    };
+  }
+
+  function sampleUsageBody() {
+    return {
+      ok: true,
+      sample: true,
+      estimated: true,
+      member: {
+        member_id: 'sample_local_review',
+        display_name: 'Sample Member',
+        sample: true,
+        live_overlay: false,
+        plan: 'free_temp',
+        plan_status: 'free_active',
+        billing_interval: null,
+        free_ends_at: '2026-12-30T19:00:00-05:00',
+        free_allowance_cents: 100,
+        allowance_left_cents: 94,
+        allowance_left_usd: '0.94',
+        prepaid_credits: 0,
+        renewal_at: null,
+        auto_charge: false,
+      },
+      this_period: {
+        ai_usage_count: 4,
+        sms_segments: 2,
+        measured_cost_usd: '0.05',
+        rounding_usd: '0.01',
+        equivalent_cost_usd: '0.06',
+      },
+      settings: { free_allowance_usd: '1.00', sample: true },
+    };
+  }
+
   var api = {
     FLAG_NAME: FLAG_NAME,
+    SAMPLE_FLAG: SAMPLE_FLAG,
     CONFIG_FILE: CONFIG_FILE,
     LOCAL_STORAGE_KEY: LOCAL_STORAGE_KEY,
+    SESSION_KEY: SESSION_KEY,
     USAGE_HASH: USAGE_HASH,
     LINK_ATTR: LINK_ATTR,
     HUB_ORIGIN: HUB_ORIGIN,
     PROFILE_URL: PROFILE_URL,
     USAGE_URL: USAGE_URL,
+    MEMBER_SESSION_URL: MEMBER_SESSION_URL,
+    API_ORIGIN: API_ORIGIN,
+    ME_URL: ME_URL,
+    USAGE_API_URL: USAGE_API_URL,
     READY_EVENT: READY_EVENT,
     truthyFlag: truthyFlag,
     isLocalReviewHost: isLocalReviewHost,
     readQueryFlag: readQueryFlag,
     configEnabled: configEnabled,
     resolveFlag: resolveFlag,
+    resolveSampleMode: resolveSampleMode,
     usageHref: usageHref,
     findAuthControl: findAuthControl,
     applyUsageLink: applyUsageLink,
     configSrcFrom: configSrcFrom,
     PREVIEW_CSS: PREVIEW_CSS,
+    buildStatusView: buildStatusView,
+    sampleUsageBody: sampleUsageBody,
+    isTemporaryFree: isTemporaryFree,
+    isStripeTrial: isStripeTrial,
+    isExistingMember: isExistingMember,
+    unavailableView: unavailableView,
   };
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -188,9 +484,20 @@
   if (win.__omniMembershipPreviewBooted) return;
   win.__omniMembershipPreviewBooted = true;
 
+  var pendingHandoff = '';
+  try {
+    pendingHandoff = String(win.__omniKingdomHandoffToken || '');
+  } catch (e) {
+    pendingHandoff = '';
+  }
+
   var state = {
     config: { OMNI_MEMBERSHIP_PREVIEW: false },
     enabled: false,
+    sample: false,
+    view: unavailableView(),
+    openPanel: '',
+    loading: false,
   };
 
   function localOverride() {
@@ -203,27 +510,416 @@
 
   function refreshFlag() {
     var loc = win.location || {};
-    state.enabled = resolveFlag({
+    var opts = {
       config: state.config,
       hostname: loc.hostname,
       search: loc.search,
       localOverride: localOverride(),
-    });
+    };
+    state.enabled = resolveFlag(opts);
+    state.sample = resolveSampleMode(opts);
     return state.enabled;
+  }
+
+  function readPreviewSession() {
+    try {
+      return win.sessionStorage.getItem(SESSION_KEY) || '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function writePreviewSession(token) {
+    try {
+      if (token) win.sessionStorage.setItem(SESSION_KEY, token);
+      else win.sessionStorage.removeItem(SESSION_KEY);
+    } catch (e) {
+      /* tab storage unavailable */
+    }
+  }
+
+  function clearPreviewSession() {
+    writePreviewSession('');
+    pendingHandoff = '';
+    try {
+      delete win.__omniKingdomHandoffToken;
+    } catch (e) {
+      win.__omniKingdomHandoffToken = '';
+    }
   }
 
   function ensureCss() {
     if (!document.head || document.getElementById('omni-membership-preview-css')) return;
     var style = document.createElement('style');
     style.id = 'omni-membership-preview-css';
-    style.textContent = PREVIEW_CSS;
+    style.textContent =
+      PREVIEW_CSS +
+      '.omni-status-wrap{display:none;}' +
+      'html[data-omni-status-bar="1"] .omni-status-desktop{display:none;}' +
+      'html[data-omni-status-bar="1"] .omni-status-mobile{display:none;}' +
+      '.omni-status-bar{display:flex;align-items:stretch;justify-content:space-between;gap:0.35rem;' +
+      'max-width:42rem;margin:0.65rem auto 0;padding:0.45rem 0.55rem;border:1px solid rgba(148,163,184,0.22);' +
+      'border-radius:999px;background:rgba(15,23,42,0.92);box-shadow:0 8px 24px rgba(0,0,0,0.25);}' +
+      '.omni-status-item{flex:1 1 0;min-width:0;display:flex;align-items:center;gap:0.4rem;border:0;background:transparent;' +
+      'color:#e5e7eb;cursor:pointer;padding:0.25rem 0.35rem;border-radius:999px;text-align:left;}' +
+      '.omni-status-item:hover,.omni-status-item[aria-expanded="true"]{background:rgba(148,163,184,0.12);}' +
+      '.omni-status-item:focus-visible{outline:2px solid #93c5fd;outline-offset:2px;}' +
+      '.omni-status-ico{width:1.35rem;height:1.35rem;flex:0 0 auto;}' +
+      '.omni-status-copy{min-width:0;}' +
+      '.omni-status-value{display:block;font-size:0.78rem;font-weight:600;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+      '.omni-status-hint{display:block;font-size:0.65rem;color:#94a3b8;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+      '.omni-status-meter{display:block;height:0.22rem;margin-top:0.18rem;border-radius:99px;background:rgba(148,163,184,0.25);overflow:hidden;}' +
+      '.omni-status-meter>span{display:block;height:100%;background:#34d399;}' +
+      '.omni-status-panel{position:absolute;z-index:50;width:min(22rem,calc(100vw - 1.5rem));padding:1rem 1rem 0.9rem;' +
+      'border:1px solid rgba(148,163,184,0.25);border-radius:1rem;background:#0f172a;color:#e5e7eb;' +
+      'box-shadow:0 16px 40px rgba(0,0,0,0.4);}' +
+      '.omni-status-panel h2{margin:0 1.5rem 0.4rem 0;font-size:1rem;}' +
+      '.omni-status-lead{margin:0 0 0.6rem;font-size:1.45rem;font-weight:700;color:#6ee7b7;}' +
+      '.omni-status-panel dl{margin:0;}' +
+      '.omni-status-panel dl div{display:flex;justify-content:space-between;gap:0.75rem;padding:0.35rem 0;border-top:1px solid rgba(148,163,184,0.15);font-size:0.85rem;}' +
+      '.omni-status-panel dt{color:#94a3b8;}' +
+      '.omni-status-note{margin:0.7rem 0;font-size:0.8rem;color:#cbd5e1;}' +
+      '.omni-status-close{position:absolute;top:0.55rem;right:0.55rem;width:2rem;height:2rem;border:0;border-radius:999px;background:transparent;color:#e5e7eb;cursor:pointer;}' +
+      '.omni-status-history{display:block;text-align:center;margin-top:0.4rem;padding:0.65rem;border-radius:0.7rem;background:#1e293b;color:#e5e7eb;text-decoration:none;}' +
+      '.omni-status-sample{margin:0.35rem auto 0;max-width:42rem;text-align:center;font-size:0.7rem;color:#94a3b8;}' +
+      '.omni-status-refresh{display:flex;gap:0.6rem;flex-wrap:wrap;justify-content:center;margin:0.4rem auto 0;}' +
+      '.omni-status-refresh a{color:#93c5fd;font-size:0.8rem;}' +
+      '@media (min-width:768px){html[data-omni-status-bar="1"] .omni-status-desktop{display:block;position:relative;padding:0 1rem 0.4rem;}}' +
+      '@media (max-width:767px){' +
+      'html[data-omni-status-bar="1"] body{padding-bottom:calc(5.6rem + env(safe-area-inset-bottom,0px));}' +
+      'html[data-omni-status-bar="1"] .omni-status-mobile{display:block;position:fixed;left:0;right:0;bottom:0;z-index:45;' +
+      'padding:0.4rem 0.55rem calc(0.4rem + env(safe-area-inset-bottom,0px));background:rgba(10,15,20,0.94);}' +
+      '.omni-status-mobile .omni-status-bar{margin:0;border-radius:1rem;}' +
+      '.omni-status-mobile .omni-status-hint{display:none;}' +
+      '.omni-status-mobile .omni-status-item{flex-direction:column;align-items:center;text-align:center;gap:0.15rem;}' +
+      '.omni-status-panel.omni-status-sheet{position:fixed;left:0.75rem;right:0.75rem;bottom:calc(5.3rem + env(safe-area-inset-bottom,0px));width:auto;}' +
+      '}';
     document.head.appendChild(style);
+  }
+
+  function iconSvg(kind) {
+    if (kind === 'membership') {
+      return '<svg class="omni-status-ico" viewBox="0 0 24 24" fill="none" stroke="#c4b5fd" stroke-width="1.8" aria-hidden="true"><path d="M12 3l7 3v5c0 5-3.2 8.4-7 10-3.8-1.6-7-5-7-10V6l7-3z"/></svg>';
+    }
+    if (kind === 'allowance') {
+      return '<svg class="omni-status-ico" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="1.8" aria-hidden="true"><rect x="3" y="8" width="16" height="8" rx="2"/><path d="M19 11h2v2h-2"/><path d="M6 12h8"/></svg>';
+    }
+    if (kind === 'credits') {
+      return '<svg class="omni-status-ico" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M9.5 10.5c.6-.7 1.5-1 2.5-1 1.4 0 2.5.7 2.5 1.8S13.4 13 12 13s-2.5.6-2.5 1.8 1.1 1.8 2.5 1.8c1 0 1.9-.3 2.5-1"/></svg>';
+    }
+    return '<svg class="omni-status-ico" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="1.8" aria-hidden="true"><path d="M4 19V5"/><path d="M4 19h16"/><path d="M8 15v-4"/><path d="M12 15V8"/><path d="M16 15v-6"/></svg>';
+  }
+
+  function barHtml(view) {
+    var items = [
+      ['membership', view.membershipValue, view.membershipHint],
+      ['allowance', view.allowanceValue, view.allowanceHint],
+      ['credits', view.creditsValue, 'Credits'],
+      ['usage', view.usageValue, 'Used this period'],
+    ];
+    return (
+      '<div class="omni-status-bar" role="toolbar" aria-label="Membership status">' +
+      items
+        .map(function (item) {
+          var meter =
+            item[0] === 'allowance'
+              ? '<span class="omni-status-meter" aria-hidden="true"><span style="width:' +
+                String(view.allowanceMeter || 0) +
+                '%"></span></span>'
+              : '';
+          return (
+            '<button type="button" class="omni-status-item" data-status-panel="' +
+            item[0] +
+            '" aria-expanded="false">' +
+            iconSvg(item[0]) +
+            '<span class="omni-status-copy"><span class="omni-status-value">' +
+            escapeHtml(item[1]) +
+            '</span><span class="omni-status-hint">' +
+            escapeHtml(item[2]) +
+            '</span>' +
+            meter +
+            '</span></button>'
+          );
+        })
+        .join('') +
+      '</div>'
+    );
+  }
+
+  function escapeHtml(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function ensureMount() {
+    var desktop = document.getElementById('omni-status-desktop');
+    if (!desktop) {
+      desktop = document.createElement('div');
+      desktop.id = 'omni-status-desktop';
+      desktop.className = 'omni-status-wrap omni-status-desktop';
+      var header = document.querySelector('header');
+      if (header && header.parentNode) header.parentNode.insertBefore(desktop, header.nextSibling);
+      else document.body.insertBefore(desktop, document.body.firstChild);
+    }
+    var mobile = document.getElementById('omni-status-mobile');
+    if (!mobile) {
+      mobile = document.createElement('div');
+      mobile.id = 'omni-status-mobile';
+      mobile.className = 'omni-status-wrap omni-status-mobile';
+      document.body.appendChild(mobile);
+    }
+    return { desktop: desktop, mobile: mobile };
+  }
+
+  function closePanel() {
+    state.openPanel = '';
+    var panels = document.querySelectorAll('.omni-status-panel');
+    for (var i = 0; i < panels.length; i++) {
+      if (panels[i].parentNode) panels[i].parentNode.removeChild(panels[i]);
+    }
+    var buttons = document.querySelectorAll('[data-status-panel]');
+    for (var j = 0; j < buttons.length; j++) buttons[j].setAttribute('aria-expanded', 'false');
+  }
+
+  function openPanel(kind, anchor) {
+    if (state.openPanel === kind) {
+      closePanel();
+      return;
+    }
+    closePanel();
+    var view = state.view || unavailableView();
+    var panelData = (view.panels && view.panels[kind]) || {
+      title: 'Membership',
+      lead: DASH,
+      rows: [],
+      note: view.reason || 'Membership details are unavailable.',
+    };
+    var panel = document.createElement('div');
+    panel.className = 'omni-status-panel' + (win.matchMedia && win.matchMedia('(max-width:767px)').matches ? ' omni-status-sheet' : '');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', panelData.title);
+    var rows = (panelData.rows || [])
+      .map(function (row) {
+        return '<div><dt>' + escapeHtml(row[0]) + '</dt><dd>' + escapeHtml(row[1]) + '</dd></div>';
+      })
+      .join('');
+    var meter =
+      kind === 'allowance'
+        ? '<div class="omni-status-meter" aria-hidden="true"><span style="width:' +
+          String(panelData.meter || 0) +
+          '%"></span></div>'
+        : '';
+    panel.innerHTML =
+      '<button type="button" class="omni-status-close" aria-label="Close">×</button>' +
+      '<h2>' +
+      escapeHtml(panelData.title) +
+      '</h2>' +
+      '<p class="omni-status-lead">' +
+      escapeHtml(panelData.lead) +
+      '</p>' +
+      meter +
+      '<dl>' +
+      rows +
+      '</dl>' +
+      '<p class="omni-status-note">' +
+      escapeHtml(panelData.note || '') +
+      (view.sample ? ' Sample data for local review.' : '') +
+      '</p>' +
+      '<a class="omni-status-history" href="' +
+      USAGE_URL +
+      '">View usage history</a>';
+    var host = anchor && anchor.closest ? anchor.closest('.omni-status-wrap') : null;
+    (host || document.body).appendChild(panel);
+    if (host && host.classList.contains('omni-status-desktop') && anchor) {
+      var rect = anchor.getBoundingClientRect();
+      var hostRect = host.getBoundingClientRect();
+      panel.style.top = rect.bottom - hostRect.top + 10 + 'px';
+      panel.style.left = Math.max(8, rect.left - hostRect.left - 40) + 'px';
+    }
+    state.openPanel = kind;
+    var buttons = document.querySelectorAll('[data-status-panel="' + kind + '"]');
+    for (var i = 0; i < buttons.length; i++) buttons[i].setAttribute('aria-expanded', 'true');
+    var closeBtn = panel.querySelector('.omni-status-close');
+    if (closeBtn) closeBtn.addEventListener('click', closePanel);
+  }
+
+  function bindBar(rootEl) {
+    rootEl.onclick = function (event) {
+      var btn = event.target.closest ? event.target.closest('[data-status-panel]') : null;
+      if (!btn) return;
+      openPanel(btn.getAttribute('data-status-panel'), btn);
+    };
+  }
+
+  function renderBar() {
+    var mount = ensureMount();
+    var view = state.view || unavailableView();
+    var sample = view.sample ? '<p class="omni-status-sample">Sample data for local review.</p>' : '';
+    var refresh = '';
+    if (!view.available && !state.sample) {
+      var signIn = '';
+      try {
+        signIn = win.omniKingdomAuth ? '' : '';
+      } catch (e) {
+        signIn = '';
+      }
+      var returnUrl = String(win.location.origin || '') + String(win.location.pathname || '/') + String(win.location.search || '');
+      var href =
+        HUB_ORIGIN + '/api/kingdom/handoff/start?return=' + encodeURIComponent(returnUrl);
+      refresh =
+        '<div class="omni-status-refresh"><a href="' +
+        href +
+        '">Refresh sign-in</a><a href="' +
+        USAGE_URL +
+        '">Open My usage</a></div>';
+    }
+    mount.desktop.innerHTML = barHtml(view) + sample + refresh;
+    mount.mobile.innerHTML = barHtml(view) + sample + refresh;
+    bindBar(mount.desktop);
+    bindBar(mount.mobile);
+    if (state.openPanel) {
+      var btn = document.querySelector('.omni-status-desktop [data-status-panel="' + state.openPanel + '"]');
+      if (win.matchMedia && win.matchMedia('(max-width:767px)').matches) {
+        btn = document.querySelector('.omni-status-mobile [data-status-panel="' + state.openPanel + '"]');
+      }
+      var keep = state.openPanel;
+      state.openPanel = '';
+      if (btn) openPanel(keep, btn);
+    }
+  }
+
+  function hideBar() {
+    closePanel();
+    if (document.documentElement) document.documentElement.removeAttribute('data-omni-status-bar');
+    var desktop = document.getElementById('omni-status-desktop');
+    var mobile = document.getElementById('omni-status-mobile');
+    if (desktop && desktop.parentNode) desktop.parentNode.removeChild(desktop);
+    if (mobile && mobile.parentNode) mobile.parentNode.removeChild(mobile);
+  }
+
+  function exchangeMemberSession(token) {
+    if (!token) return Promise.resolve('');
+    return win
+      .fetch(MEMBER_SESSION_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/plain',
+          Accept: 'application/json',
+        },
+        credentials: 'omit',
+        mode: 'cors',
+        cache: 'no-store',
+        body: JSON.stringify({ token: token }),
+      })
+      .then(function (res) {
+        if (!res || !res.ok) return '';
+        return res.json().then(function (body) {
+          if (!body || body.ok !== true || body.role !== 'member') return '';
+          if (typeof body.session_token !== 'string' || !body.session_token) return '';
+          return body.session_token;
+        });
+      })
+      .catch(function () {
+        return '';
+      });
+  }
+
+  function fetchUsage(sessionToken) {
+    return win
+      .fetch(USAGE_API_URL, {
+        method: 'GET',
+        headers: {
+          Authorization: 'Bearer ' + sessionToken,
+          Accept: 'application/json',
+        },
+        credentials: 'omit',
+        mode: 'cors',
+        cache: 'no-store',
+      })
+      .then(function (res) {
+        if (!res || !res.ok) return null;
+        return res.json();
+      })
+      .catch(function () {
+        return null;
+      });
+  }
+
+  function loadMemberView() {
+    if (state.sample) {
+      state.view = buildStatusView(sampleUsageBody(), {
+        sample: true,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      });
+      return Promise.resolve(state.view);
+    }
+    var existing = readPreviewSession();
+    var tokenPromise = existing
+      ? Promise.resolve(existing)
+      : exchangeMemberSession(pendingHandoff).then(function (minted) {
+          pendingHandoff = '';
+          try {
+            delete win.__omniKingdomHandoffToken;
+          } catch (e) {
+            win.__omniKingdomHandoffToken = '';
+          }
+          if (minted) writePreviewSession(minted);
+          return minted;
+        });
+    return tokenPromise.then(function (sessionToken) {
+      if (!sessionToken) {
+        state.view = unavailableView('Refresh sign-in to load your membership status.');
+        return state.view;
+      }
+      return fetchUsage(sessionToken).then(function (body) {
+        if (!body) {
+          state.view = unavailableView('Membership details are unavailable.');
+          return state.view;
+        }
+        state.view = buildStatusView(body, {
+          sample: false,
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        });
+        return state.view;
+      });
+    });
   }
 
   function paint() {
     refreshFlag();
-    if (state.enabled) ensureCss();
-    applyUsageLink(document, state.enabled, USAGE_URL);
+    var shell = findAuthControl(document);
+    var isIn = signedIn(shell);
+    if (!state.enabled) {
+      applyUsageLink(document, false, USAGE_URL);
+      hideBar();
+      return;
+    }
+    ensureCss();
+    applyUsageLink(document, true, USAGE_URL);
+    if (!isIn) {
+      clearPreviewSession();
+      hideBar();
+      return;
+    }
+    if (document.documentElement) document.documentElement.setAttribute('data-omni-status-bar', '1');
+    if (state.loading) return;
+    state.loading = true;
+    loadMemberView()
+      .then(function () {
+        state.loading = false;
+        if (!state.enabled || !signedIn(findAuthControl(document))) {
+          hideBar();
+          return;
+        }
+        renderBar();
+      })
+      .catch(function () {
+        state.loading = false;
+        state.view = unavailableView();
+        renderBar();
+      });
   }
 
   function hookAuthPaint() {
@@ -263,6 +959,19 @@
   }
 
   function boot() {
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') closePanel();
+    });
+    document.addEventListener('click', function (event) {
+      if (!state.openPanel) return;
+      var t = event.target;
+      if (t && t.closest && (t.closest('.omni-status-panel') || t.closest('[data-status-panel]'))) return;
+      closePanel();
+    });
+    document.addEventListener('click', function (event) {
+      var a = event.target && event.target.closest ? event.target.closest('a') : null;
+      if (a && /sign out/i.test(String(a.textContent || ''))) clearPreviewSession();
+    });
     loadConfig().then(function () {
       hookAuthPaint();
       paint();

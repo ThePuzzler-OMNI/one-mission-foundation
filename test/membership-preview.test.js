@@ -276,15 +276,17 @@ test('turning the flag off removes a previously added My usage link', function (
   );
 });
 
-test('preview script never writes to a backend or embeds secrets', function () {
+test('preview script never writes usage, never embeds secrets, and reads own usage only', function () {
   const script = fs.readFileSync(path.join(ROOT, 'js/membership-preview.js'), 'utf8');
-  assert.equal(script.includes('/api/membership-preview'), false);
-  assert.equal(script.includes('method: \'POST\''), false);
-  assert.equal(script.includes('method: "POST"'), false);
+  assert.equal(script.includes('/api/membership-preview/me/usage'), true);
+  assert.equal(script.includes('/api/kingdom/handoff/member-session'), true);
+  assert.equal(script.includes('/me/usage/record'), false);
+  assert.equal(script.includes('/me/join'), false);
+  assert.equal(script.includes('/me/free-level/start'), false);
   assert.equal(script.includes('X-OMNI-Admin-Secret'), false);
   assert.equal(script.includes('OMNI_ADMIN_SECRET'), false);
-  assert.equal(/sk_live|sk_test|Bearer preview_/.test(script), false);
-  assert.equal(script.includes('stripe'), false);
+  assert.equal(/sk_live|sk_test/.test(script), false);
+  assert.equal(script.includes('console.log'), false);
   const chrome = fs.readFileSync(path.join(ROOT, 'js/site-chrome.js'), 'utf8');
   assert.equal(chrome.includes('membership-preview.js'), true);
   const htmlFiles = fs.readdirSync(ROOT).filter(function (name) {
@@ -318,4 +320,87 @@ test('existing HTML pages, registry nav, and kingdom auth stay in place', functi
   ].forEach(function (name) {
     assert.equal(fs.existsSync(path.join(ROOT, name)), true, name);
   });
+});
+
+test('status view uses API values and never invents zeros for missing data', function () {
+  const missing = preview.buildStatusView({ ok: true, member: { plan: 'free_temp', plan_status: 'free_active' } });
+  assert.equal(missing.allowanceValue, '—');
+  assert.equal(missing.creditsValue, '—');
+  assert.equal(missing.usageValue, '—');
+
+  const sample = preview.buildStatusView(preview.sampleUsageBody(), {
+    sample: true,
+    now: Date.parse('2026-12-26T19:00:00-05:00'),
+    timeZone: 'America/New_York',
+  });
+  assert.equal(sample.available, true);
+  assert.equal(sample.sample, true);
+  assert.equal(sample.membershipValue, 'Free');
+  assert.equal(sample.membershipHint, '4 days left');
+  assert.equal(sample.allowanceValue, '$0.94 left');
+  assert.equal(sample.creditsValue, '0');
+  assert.equal(sample.usageValue, '$0.06');
+  assert.match(sample.panels.allowance.note, /No automatic charge/);
+  assert.match(sample.panels.allowance.rows[2][1], /ET|EST|EDT/);
+});
+
+test('existing members and Stripe trials are labeled correctly', function () {
+  const existing = preview.buildStatusView({
+    ok: true,
+    member: {
+      live_overlay: true,
+      plan: 'basic',
+      plan_status: 'existing',
+      billing_interval: 'month',
+      prepaid_credits: 12,
+      existing_membership: { plan_tier: 'basic', payg_credits: 12, stripe_subscription_status: 'active' },
+    },
+    this_period: { equivalent_cost_usd: '0.20', ai_usage_count: 1, sms_segments: 0 },
+  });
+  assert.equal(preview.isExistingMember({ live_overlay: true, plan_status: 'existing' }), true);
+  assert.equal(preview.isTemporaryFree({ live_overlay: true, plan: 'free_temp', plan_status: 'free_active' }), false);
+  assert.equal(existing.membershipHint, 'Current plan');
+  assert.match(existing.panels.membership.note, /existing membership/i);
+  assert.equal(existing.creditsValue, '12');
+
+  const trial = preview.buildStatusView({
+    ok: true,
+    member: {
+      plan: 'mem_basic_monthly',
+      plan_status: 'trialing',
+      billing_interval: 'month',
+      renewal_at: '2027-01-15T17:00:00Z',
+      prepaid_credits: 50,
+      allowance_left_usd: '0.00',
+    },
+    this_period: { equivalent_cost_usd: '0.00' },
+  });
+  assert.equal(trial.membershipValue, 'Trial');
+  assert.match(trial.panels.membership.note, /charges when it ends/);
+  assert.equal(/No automatic charge/.test(trial.panels.membership.note), false);
+});
+
+test('sample review mode stays local and the committed flag stays off', function () {
+  const config = { OMNI_MEMBERSHIP_PREVIEW: false };
+  assert.equal(
+    preview.resolveSampleMode({
+      config: config,
+      hostname: '127.0.0.1',
+      search: '?OMNI_MEMBERSHIP_PREVIEW=1&OMNI_MEMBERSHIP_PREVIEW_SAMPLE=1',
+    }),
+    true
+  );
+  assert.equal(
+    preview.resolveSampleMode({
+      config: config,
+      hostname: 'onemissionfoundation.org',
+      search: '?OMNI_MEMBERSHIP_PREVIEW=1&OMNI_MEMBERSHIP_PREVIEW_SAMPLE=1',
+    }),
+    false
+  );
+  const chrome = fs.readFileSync(path.join(ROOT, 'js/site-chrome.js'), 'utf8');
+  assert.equal(chrome.includes('__omniKingdomHandoffToken'), true);
+  const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
+  const csp = vercel.headers[0].headers[0].value;
+  assert.equal(csp.includes('https://onemission-omni-chat.azurewebsites.net'), true);
 });

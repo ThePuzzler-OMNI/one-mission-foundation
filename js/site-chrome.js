@@ -8,6 +8,36 @@
   if (window.__omfSiteChrome) return;
   window.__omfSiteChrome = true;
 
+  /* Capture the handoff token before kingdom auth strips the hash. Never log it. */
+  (function captureHandoffToken() {
+    try {
+      var hash = String(window.location.hash || '');
+      if (hash.charAt(0) === '#') hash = hash.slice(1);
+      if (!hash) return;
+      var parts = hash.split('&');
+      for (var i = 0; i < parts.length; i++) {
+        var eq = parts[i].indexOf('=');
+        var key = eq === -1 ? parts[i] : parts[i].slice(0, eq);
+        var val = eq === -1 ? '' : parts[i].slice(eq + 1);
+        try {
+          key = decodeURIComponent(key);
+        } catch (e) {
+          /* keep */
+        }
+        if (key !== 'omni_handoff') continue;
+        try {
+          val = decodeURIComponent(val);
+        } catch (e2) {
+          /* keep */
+        }
+        if (val) window.__omniKingdomHandoffToken = val;
+        return;
+      }
+    } catch (e3) {
+      /* sign-in still proceeds without a preview session */
+    }
+  })();
+
   var KIT = 'network-template-kit-v1';
   var SELF_HOST_MARKERS = ['onemissionfoundation.org', 'one-mission-foundation'];
 

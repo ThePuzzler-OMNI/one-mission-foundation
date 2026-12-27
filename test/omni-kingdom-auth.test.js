@@ -596,7 +596,7 @@ test('vercel.json sends a Content-Security-Policy that keeps the site and hub wo
     'https://fonts.googleapis.com',
     'https://fonts.gstatic.com',
     'https://onemissionnetworkandinstitute.org',
-    "connect-src 'self' https://onemissionnetworkandinstitute.org",
+    "connect-src 'self' https://onemissionnetworkandinstitute.org https://onemission-omni-chat.azurewebsites.net",
     "frame-ancestors 'none'",
     "object-src 'none'",
   ].forEach(function (needle) {

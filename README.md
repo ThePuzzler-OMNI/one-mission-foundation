@@ -57,17 +57,17 @@ Forward `.com` · `.net` · `.info` · `.store` · `.shop` to `.org` when ready.
 
 Flag `OMNI_MEMBERSHIP_PREVIEW` lives in `js/membership-preview-config.json` and defaults to `false`. With the flag off, every existing page, Sign in / Sign out control, and profile handoff stays as it is today.
 
-When the flag is on and a member is signed in, the header account control adds **My usage**, which opens the shared hub view:
+When the flag is on and a member is signed in, the site shows a four-item membership status bar and keeps the **My usage** link to:
 
 `https://onemissionnetworkandinstitute.org/profile.html#my-usage`
 
-This site does not call the membership preview API and does not write to the live backend.
+The bar reads `GET /api/membership-preview/me/usage` with a hub-issued member session. It does not write usage, join, or free-level changes.
 
 ### Local review for Tim
 
 1. Serve the repo: `python3 -m http.server 8000`
-2. Open `http://127.0.0.1:8000/?OMNI_MEMBERSHIP_PREVIEW=1`
-3. Sign in through the existing hub handoff, or set a display-only sample session in the browser console:
+2. Open `http://127.0.0.1:8000/index.html?OMNI_MEMBERSHIP_PREVIEW=1&OMNI_MEMBERSHIP_PREVIEW_SAMPLE=1`
+3. Set a display-only sample session in the browser console, then reload:
 
 ```js
 localStorage.setItem('omni_kingdom_session', JSON.stringify({
@@ -78,7 +78,7 @@ localStorage.setItem('omni_kingdom_session', JSON.stringify({
 location.reload();
 ```
 
-The query override works only on `localhost` / `127.0.0.1`. Production hostnames ignore it. To keep the local flag on across pages, run `localStorage.setItem('omni_membership_preview_local', '1')`.
+Sample numbers appear only on localhost and are labeled sample data. A real signed-in member never sees those sample values. The query override works only on `localhost` / `127.0.0.1`. Production hostnames ignore it. To keep the local flag on across pages, run `localStorage.setItem('omni_membership_preview_local', '1')`.
 
 ## Not in this ship
 
